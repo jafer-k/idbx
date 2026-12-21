@@ -1,0 +1,988 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#147cd7">
+  <title>dhisIDB — DHIS2 IndexedDB export</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
+  <style>
+    /* ============================================================
+     * 1. DHIS2 design tokens
+     * ============================================================ */
+    :root {
+      /* Blue — primary actions */
+      --blue900: #093371;
+      --blue800: #0d47a1;
+      --blue700: #1565c0;
+      --blue600: #147cd7;
+      --blue500: #2196f3;
+      --blue400: #42a5f5;
+      --blue300: #90caf9;
+      --blue200: #c5e3fc;
+      --blue100: #e3f2fd;
+      --blue050: #f5fbff;
+
+      /* Teal — secondary / active */
+      --teal700: #00695c;
+      --teal600: #00796b;
+      --teal500: #00897b;
+      --teal100: #e0f2f1;
+
+      /* Grey — interface */
+      --grey050: #fbfcfd;
+      --grey100: #f8f9fa;
+      --grey200: #f3f5f7;
+      --grey300: #e8edf2;
+      --grey400: #d5dde5;
+      --grey500: #a0adba;
+      --grey600: #6c7787;
+      --grey700: #4a5768;
+      --grey800: #404b5a;
+      --grey900: #212934;
+
+      /* Status */
+      --red500: #d32f2f;
+      --red100: #fdecea;
+      --yellow500: #ff9302;
+      --yellow100: #fff4e5;
+      --green600: #2e7d32;
+      --green500: #4caf50;
+      --green100: #e8f5e9;
+
+      /* Semantic */
+      --bg: var(--grey100);
+      --surface: #ffffff;
+      --border: var(--grey300);
+      --text: var(--grey800);
+      --muted: var(--grey600);
+      --radius: 3px;
+      --font: 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --e1: 0 1px 2px rgba(33, 41, 52, .12), 0 1px 3px rgba(33, 41, 52, .08);
+      --e2: 0 3px 6px rgba(33, 41, 52, .14), 0 2px 4px rgba(33, 41, 52, .10);
+    }
+
+    /* ============================================================
+     * 2. Reset & base
+     * ============================================================ */
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { height: 100%; }
+    html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+    [hidden] { display: none !important; }
+
+    body {
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+    button { font-family: inherit; }
+    :focus-visible { outline: 2px solid var(--blue300); outline-offset: 1px; }
+
+    /* ============================================================
+     * 3. Header — DHIS2 blue app bar
+     * ============================================================ */
+    header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+      padding: 8px 12px;
+      padding-top: max(8px, env(safe-area-inset-top));
+      background: var(--blue600);
+      color: #fff;
+      box-shadow: var(--e1);
+      position: relative;
+      z-index: 10;
+    }
+    .app-logo {
+      width: 32px;
+      height: 32px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(255, 255, 255, .16);
+      border-radius: 4px;
+      color: #fff;
+    }
+    .app-logo svg { width: 18px; height: 18px; }
+    .app-titles {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      line-height: 1.2;
+    }
+    .app-titles h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 500;
+      letter-spacing: .2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .app-titles .sub {
+      font-size: 11px;
+      font-weight: 400;
+      opacity: .82;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .header-tag {
+      flex-shrink: 0;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: .6px;
+      padding: 2px 6px;
+      border: 1px solid rgba(255, 255, 255, .4);
+      border-radius: 3px;
+      opacity: .92;
+    }
+
+    /* ============================================================
+     * 4. Main
+     * ============================================================ */
+    main {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      overflow-x: hidden;
+      -webkit-overflow-scrolling: touch;
+      width: 100%;
+      max-width: 760px;
+      margin: 0 auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 14px;
+      box-shadow: var(--e1);
+    }
+    .card h2 {
+      margin: 0 0 6px;
+      font-size: 15px;
+      font-weight: 500;
+      color: var(--grey900);
+      line-height: 1.3;
+    }
+    .card p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+    .card code {
+      font-family: var(--mono);
+      font-size: 12px;
+      background: var(--blue100);
+      color: var(--blue800);
+      padding: 1px 4px;
+      border-radius: 2px;
+    }
+
+    /* ---- Database chips ---- */
+    .db-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 12px;
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+      background: var(--grey050);
+      color: var(--grey700);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.3;
+      max-width: 100%;
+      transition: background-color .2s ease, border-color .2s ease, color .2s ease;
+    }
+    .chip-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .chip-meta {
+      font-weight: 400;
+      font-size: 11px;
+      opacity: .82;
+      white-space: nowrap;
+    }
+    .chip-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+    .chip-icon svg { width: 13px; height: 13px; }
+    .chip-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--grey500);
+    }
+    .chip.active {
+      background: var(--blue100);
+      border-color: var(--blue300);
+      color: var(--blue800);
+    }
+    .chip.done {
+      background: var(--green100);
+      border-color: #a5d6a7;
+      color: var(--green600);
+    }
+    .chip.skipped {
+      background: var(--yellow100);
+      border-color: #ffd08a;
+      color: #8a5a00;
+    }
+
+    .chip-spinner {
+      width: 12px;
+      height: 12px;
+      border: 2px solid var(--blue300);
+      border-top-color: var(--blue600);
+      border-radius: 50%;
+      animation: spin .7s linear infinite;
+    }
+
+    /* ---- Primary button ---- */
+    .action { display: flex; }
+    .btn-primary {
+      flex: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      height: 44px;
+      padding: 0 16px;
+      border: 0;
+      border-radius: var(--radius);
+      background: var(--blue600);
+      color: #fff;
+      font-family: var(--font);
+      font-size: 15px;
+      font-weight: 500;
+      letter-spacing: .25px;
+      line-height: 1;
+      cursor: pointer;
+      box-shadow: var(--e1);
+      transition: background-color .15s ease, box-shadow .15s ease;
+    }
+    .btn-primary:hover { background: var(--blue700); box-shadow: var(--e2); }
+    .btn-primary:active { background: var(--blue800); }
+    .btn-primary:disabled {
+      background: var(--blue400);
+      box-shadow: none;
+      cursor: progress;
+    }
+    .btn-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      flex-shrink: 0;
+    }
+    .btn-icon svg { width: 17px; height: 17px; }
+    .btn-spinner {
+      width: 16px;
+      height: 16px;
+      border: 2px solid rgba(255, 255, 255, .45);
+      border-top-color: #fff;
+      border-radius: 50%;
+      animation: spin .7s linear infinite;
+    }
+
+    /* ---- Progress card ---- */
+    .progress-card { padding: 12px 14px; }
+    .progress-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+    #progress-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--grey700);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    #progress-pct {
+      flex-shrink: 0;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--blue700);
+      font-variant-numeric: tabular-nums;
+    }
+    .progress-track {
+      height: 4px;
+      border-radius: 2px;
+      background: var(--grey300);
+      overflow: hidden;
+    }
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      border-radius: 2px;
+      background: var(--blue600);
+      transition: width .25s ease;
+    }
+
+    /* ---- Activity log ---- */
+    .activity { padding: 0; overflow: hidden; }
+    .activity-head {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .activity-head h2 { margin: 0; font-size: 13px; font-weight: 500; }
+    .log {
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.6;
+      padding: 10px 14px;
+      max-height: 200px;
+      overflow-y: auto;
+      background: var(--grey050);
+      color: var(--grey700);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .log .info { color: var(--grey600); }
+    .log .ok   { color: var(--green600); }
+    .log .warn { color: #8a5a00; }
+    .log .err  { color: var(--red500); }
+
+    /* ============================================================
+     * 5. Footer
+     * ============================================================ */
+    footer {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      padding-bottom: max(6px, env(safe-area-inset-bottom));
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+      min-height: 30px;
+    }
+    footer .spacer { flex: 1; }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--grey400);
+      flex-shrink: 0;
+      transition: background-color .2s ease;
+    }
+    .status-dot.busy {
+      background: var(--yellow500);
+      animation: pulse 1.2s ease-in-out infinite;
+    }
+    .status-dot.ok  { background: var(--green500); }
+    .status-dot.err { background: var(--red500); }
+    .zip-name {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--grey600);
+    }
+
+    /* ============================================================
+     * 6. Alert bar — floats above the footer
+     * ============================================================ */
+    .alert {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 42px;
+      width: calc(100% - 24px);
+      max-width: 736px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 4px;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: var(--e2);
+      z-index: 30;
+      animation: alertIn .25s ease both;
+    }
+    .alert.success { background: var(--green600); }
+    .alert.error   { background: var(--red500); }
+    .alert svg { width: 16px; height: 16px; flex-shrink: 0; }
+    .alert-icon { display: inline-flex; }
+
+    /* ============================================================
+     * 7. Keyframes
+     * ============================================================ */
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50%      { opacity: .35; }
+    }
+    @keyframes alertIn {
+      from { transform: translateY(8px); opacity: 0; }
+      to   { transform: none; opacity: 1; }
+    }
+
+    /* ============================================================
+     * 8. Larger screens
+     * ============================================================ */
+    @media (min-width: 600px) {
+      header { padding: 10px 16px; }
+      .app-titles h1 { font-size: 17px; }
+      main { padding: 16px; gap: 14px; }
+      .card { padding: 16px; }
+      .btn-primary { flex: 0 0 auto; min-width: 300px; height: 40px; }
+      .log { max-height: 260px; }
+      .alert { bottom: 46px; }
+    }
+
+    /* ============================================================
+     * 9. Reduced motion
+     * ============================================================ */
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: .001ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: .001ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="app-logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <ellipse cx="12" cy="5" rx="8" ry="2.5"/>
+        <path d="M4 5v14c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5V5"/>
+        <path d="M4 12c0 1.4 3.6 2.5 8 2.5s8-1.1 8-2.5"/>
+      </svg>
+    </div>
+    <div class="app-titles">
+      <h1>dhisIDB</h1>
+      <span class="sub">DHIS2 IndexedDB export</span>
+    </div>
+    <span class="header-tag">DHIS2</span>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>Export DHIS2 IndexedDB stores</h2>
+      <p>Creates one JSON file per object store for every known database and bundles them into <code>dhisIDB.zip</code>.</p>
+      <div class="db-chips" id="db-chips"></div>
+    </section>
+
+    <div class="action">
+      <button class="btn-primary" id="export-btn" type="button" aria-busy="false">
+        <span class="btn-icon" id="btn-icon"></span>
+        <span id="btn-label">Export to dhisIDB.zip</span>
+      </button>
+    </div>
+
+    <section class="card progress-card" id="progress-section" hidden>
+      <div class="progress-head">
+        <span id="progress-label">Preparing…</span>
+        <span id="progress-pct">0%</span>
+      </div>
+      <div class="progress-track" id="progress-track" role="progressbar"
+           aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
+           aria-label="Export progress">
+        <div class="progress-bar" id="progress-bar"></div>
+      </div>
+    </section>
+
+    <section class="card activity">
+      <div class="activity-head">
+        <h2>Activity</h2>
+      </div>
+      <div class="log" id="log" aria-live="polite">
+        <div class="info">Ready. Click “Export to dhisIDB.zip” to start.</div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span class="status-dot" id="footer-dot"></span>
+    <span id="footer-text">Ready</span>
+    <span class="spacer"></span>
+    <span class="zip-name">dhisIDB.zip</span>
+  </footer>
+
+  <div class="alert" id="alert" role="status" hidden>
+    <span class="alert-icon" id="alert-icon"></span>
+    <span id="alert-text"></span>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      const DB_NAMES = ['dhis2cr', 'dhis2ou', 'sections-db'];
+      const ZIP_NAME = 'dhisIDB.zip';
+
+      /* ---- Icons ---- */
+      const ICON_DOWNLOAD =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+        '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>' +
+        '<polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
+      const ICON_CHECK =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+        '<path d="M20 6 9 17l-5-5"/></svg>';
+      const ICON_MINUS =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+        '<line x1="5" y1="12" x2="19" y2="12"/></svg>';
+      const ICON_ALERT =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
+        '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/>' +
+        '<line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+
+      /* ---- DOM refs ---- */
+      const els = {
+        btn:        document.getElementById('export-btn'),
+        btnIcon:    document.getElementById('btn-icon'),
+        btnLabel:   document.getElementById('btn-label'),
+        chips:      document.getElementById('db-chips'),
+        progress:   document.getElementById('progress-section'),
+        track:      document.getElementById('progress-track'),
+        bar:        document.getElementById('progress-bar'),
+        pLabel:     document.getElementById('progress-label'),
+        pPct:       document.getElementById('progress-pct'),
+        log:        document.getElementById('log'),
+        alert:      document.getElementById('alert'),
+        alertIcon:  document.getElementById('alert-icon'),
+        alertText:  document.getElementById('alert-text'),
+        footerDot:  document.getElementById('footer-dot'),
+        footerText: document.getElementById('footer-text'),
+      };
+
+      const chipEls = new Map();
+      let running = false;
+      let alertTimer = null;
+
+      /* ============ Small helpers ============ */
+      function esc(s) {
+        return String(s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      function plural(n, word) {
+        return n + ' ' + word + (n === 1 ? '' : 's');
+      }
+
+      function log(msg, cls) {
+        const line = document.createElement('div');
+        if (cls) line.className = cls;
+        line.textContent = msg;
+        els.log.appendChild(line);
+        while (els.log.childNodes.length > 400) {
+          els.log.removeChild(els.log.firstChild);
+        }
+        els.log.scrollTop = els.log.scrollHeight;
+      }
+
+      function setProgress(pct, label) {
+        pct = Math.max(0, Math.min(100, pct));
+        els.bar.style.width = pct.toFixed(1) + '%';
+        els.pPct.textContent = Math.round(pct) + '%';
+        els.track.setAttribute('aria-valuenow', String(Math.round(pct)));
+        if (label !== undefined) els.pLabel.textContent = label;
+      }
+
+      function setChip(name, state, meta) {
+        const el = chipEls.get(name);
+        if (!el) return;
+        el.className = 'chip ' + state;
+        let icon = '<span class="chip-dot"></span>';
+        if (state === 'active') icon = '<span class="chip-spinner"></span>';
+        else if (state === 'done') icon = ICON_CHECK;
+        else if (state === 'skipped') icon = ICON_MINUS;
+        el.innerHTML =
+          '<span class="chip-icon">' + icon + '</span>' +
+          '<span class="chip-name">' + esc(name) + '</span>' +
+          (meta ? '<span class="chip-meta">' + esc(meta) + '</span>' : '');
+      }
+
+      function showAlert(type, text) {
+        clearTimeout(alertTimer);
+        els.alert.className = 'alert ' + type;
+        els.alertIcon.innerHTML = type === 'success' ? ICON_CHECK : ICON_ALERT;
+        els.alertText.textContent = text;
+        els.alert.hidden = false;
+        alertTimer = setTimeout(function () { els.alert.hidden = true; }, 7000);
+      }
+
+      function hideAlert() {
+        clearTimeout(alertTimer);
+        els.alert.hidden = true;
+      }
+
+      function setFooter(state, text) {
+        els.footerDot.className = 'status-dot' + (state ? ' ' + state : '');
+        els.footerText.textContent = text;
+      }
+
+      function setBusy(busy) {
+        running = busy;
+        els.btn.disabled = busy;
+        els.btn.classList.toggle('is-busy', busy);
+        els.btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+        if (busy) {
+          els.btnIcon.innerHTML = '<span class="btn-spinner"></span>';
+          els.btnLabel.textContent = 'Exporting…';
+        } else {
+          els.btnIcon.innerHTML = ICON_DOWNLOAD;
+          els.btnLabel.textContent = 'Export to dhisIDB.zip';
+        }
+      }
+
+      /* ============ IndexedDB helpers ============ */
+      function openExistingDB(name) {
+        return new Promise(function (resolve, reject) {
+          let aborted = false;
+          let req;
+          try { req = indexedDB.open(name); }
+          catch (e) { return reject(e); }
+
+          req.onupgradeneeded = function () {
+            aborted = true;
+            try { req.transaction.abort(); } catch (e) {}
+          };
+          req.onsuccess = function () {
+            if (aborted) {
+              try { req.result.close(); } catch (e) {}
+              reject(new Error('does not exist'));
+            } else {
+              resolve(req.result);
+            }
+          };
+          req.onerror = function () {
+            reject(aborted ? new Error('does not exist') : req.error);
+          };
+          req.onblocked = function () {
+            reject(new Error('blocked — close other tabs'));
+          };
+        });
+      }
+
+      function toPlain(v, seen) {
+        seen = seen || new WeakSet();
+        if (v === null || v === undefined) return v;
+        const t = typeof v;
+        if (t === 'number') return Number.isFinite(v) ? v : String(v);
+        if (t === 'string' || t === 'boolean') return v;
+        if (t === 'bigint') return String(v) + 'n';
+        if (t === 'function') return '[Function]';
+        if (t === 'symbol') return String(v);
+        if (v instanceof Date) return { __type: 'Date', iso: v.toISOString() };
+        if (v instanceof RegExp) return { __type: 'RegExp', source: v.source, flags: v.flags };
+        if (typeof Blob !== 'undefined' && v instanceof Blob) {
+          return { __type: 'Blob', size: v.size, mime: v.type };
+        }
+        if (v instanceof ArrayBuffer) {
+          return { __type: 'ArrayBuffer', byteLength: v.byteLength };
+        }
+        if (ArrayBuffer.isView(v)) {
+          return { __type: v.constructor.name, byteLength: v.byteLength };
+        }
+        if (seen.has(v)) return '[Circular]';
+        seen.add(v);
+        if (v instanceof Map) {
+          return {
+            __type: 'Map',
+            entries: Array.from(v.entries()).map(function (pair) {
+              return [toPlain(pair[0], seen), toPlain(pair[1], seen)];
+            }),
+          };
+        }
+        if (v instanceof Set) {
+          return {
+            __type: 'Set',
+            values: Array.from(v).map(function (x) { return toPlain(x, seen); }),
+          };
+        }
+        if (Array.isArray(v)) {
+          return v.map(function (x) { return toPlain(x, seen); });
+        }
+        const out = {};
+        Object.keys(v).forEach(function (k) { out[k] = toPlain(v[k], seen); });
+        return out;
+      }
+
+      function safeFilename(name) {
+        return String(name).replace(/[\\/:*?"<>|]/g, '_');
+      }
+
+      function scanStore(db, storeName) {
+        return new Promise(function (resolve, reject) {
+          const tx = db.transaction(storeName, 'readonly');
+          const store = tx.objectStore(storeName);
+          const records = [];
+          const req = store.openCursor();
+          req.onsuccess = function () {
+            const cursor = req.result;
+            if (!cursor) return resolve(records);
+            records.push({
+              key: toPlain(cursor.key),
+              value: toPlain(cursor.value),
+            });
+            cursor.continue();
+          };
+          req.onerror = function () { reject(req.error); };
+        });
+      }
+
+      function downloadBlob(blob, filename) {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+      }
+
+      /* ============ Chips at boot ============ */
+      function buildChips() {
+        DB_NAMES.forEach(function (name) {
+          const el = document.createElement('span');
+          el.className = 'chip idle';
+          el.dataset.db = name;
+          els.chips.appendChild(el);
+          chipEls.set(name, el);
+          setChip(name, 'idle', '');
+        });
+      }
+
+      /* ============ Main export flow ============ */
+      async function runExport() {
+        if (running) return;
+        hideAlert();
+        els.log.innerHTML = '';
+        setBusy(true);
+        els.progress.hidden = false;
+        setProgress(0, 'Checking databases…');
+        setFooter('busy', 'Exporting…');
+        DB_NAMES.forEach(function (n) { setChip(n, 'idle', ''); });
+
+        const startedAt = Date.now();
+        let succeeded = false;
+
+        try {
+          if (typeof JSZip === 'undefined') {
+            log('✗ JSZip failed to load — check network access to the CDN.', 'err');
+            setProgress(0, 'Failed');
+            setFooter('err', 'JSZip missing');
+            showAlert('error', 'JSZip failed to load. Check your network connection.');
+            return;
+          }
+
+          log('Exporting ' + plural(DB_NAMES.length, 'database') + ': ' + DB_NAMES.join(', '), 'info');
+
+          /* ---- Phase 1: discovery ---- */
+          const plan = [];
+          for (const name of DB_NAMES) {
+            setChip(name, 'active', 'checking…');
+            setProgress(0, 'Checking ' + name + '…');
+
+            let exists = true;
+            if (typeof indexedDB.databases === 'function') {
+              try {
+                const dbs = await indexedDB.databases();
+                exists = dbs.some(function (d) { return d.name === name; });
+              } catch (e) { exists = true; }
+            }
+
+            if (!exists) {
+              setChip(name, 'skipped', 'not found');
+              log('✗ ' + name + ': skipped (does not exist)', 'warn');
+              plan.push({ name: name, exists: false });
+              continue;
+            }
+
+            let db;
+            try {
+              db = await openExistingDB(name);
+            } catch (e) {
+              setChip(name, 'skipped', 'not found');
+              log('✗ ' + name + ': skipped (' + e.message + ')', 'warn');
+              plan.push({ name: name, exists: false });
+              continue;
+            }
+
+            const storeNames = Array.from(db.objectStoreNames);
+            const version = db.version;
+            try { db.close(); } catch (e) {}
+
+            plan.push({ name: name, exists: true, storeNames: storeNames, version: version });
+            setChip(name, 'idle', plural(storeNames.length, 'store'));
+            log('→ ' + name + ': ' + plural(storeNames.length, 'store') + ', v' + version, 'info');
+          }
+
+          /* ---- Phase 2: export ---- */
+          const zip = new JSZip();
+          const reports = [];
+
+          let totalUnits = 0;
+          plan.forEach(function (p) {
+            if (p.exists) totalUnits += Math.max(p.storeNames.length, 1);
+          });
+          totalUnits += 1; // zip generation unit
+          let doneUnits = 0;
+
+          setProgress(0, 'Exporting…');
+
+          for (const p of plan) {
+            if (!p.exists) {
+              reports.push({ database: p.name, skipped: true, reason: 'does not exist', stores: [] });
+              continue;
+            }
+
+            let db;
+            try {
+              db = await openExistingDB(p.name);
+            } catch (e) {
+              setChip(p.name, 'skipped', 'open failed');
+              log('✗ ' + p.name + ': open failed (' + e.message + ')', 'err');
+              reports.push({ database: p.name, skipped: true, reason: e.message, stores: [] });
+              continue;
+            }
+
+            const folder = zip.folder(p.name);
+            const report = { database: p.name, version: db.version, stores: [] };
+            const totalStores = p.storeNames.length;
+            setChip(p.name, 'active', totalStores ? '0/' + totalStores : '…');
+
+            for (let i = 0; i < totalStores; i++) {
+              const storeName = p.storeNames[i];
+              try {
+                const records = await scanStore(db, storeName);
+                const payload = {
+                  database: p.name,
+                  version: db.version,
+                  store: storeName,
+                  exportedAt: new Date().toISOString(),
+                  count: records.length,
+                  records: records,
+                };
+                const json = JSON.stringify(payload, null, 2);
+                folder.file(safeFilename(storeName) + '.json', json);
+                report.stores.push({ name: storeName, count: records.length, bytes: json.length });
+                const kb = (json.length / 1024).toFixed(1);
+                log('  ✓ ' + storeName + ': ' + plural(records.length, 'record') + ', ' + kb + ' KB', 'ok');
+              } catch (e) {
+                log('  ✗ ' + storeName + ': ' + e.message, 'err');
+                report.stores.push({ name: storeName, error: e.message });
+              }
+              doneUnits++;
+              setChip(p.name, 'active', (i + 1) + '/' + totalStores);
+              setProgress(doneUnits / totalUnits * 100, p.name + ' › ' + storeName);
+            }
+
+            if (totalStores === 0) {
+              doneUnits++;
+              setProgress(doneUnits / totalUnits * 100, p.name + ' (no stores)');
+            }
+
+            try { db.close(); } catch (e) {}
+            setChip(p.name, 'done', plural(totalStores, 'store'));
+            reports.push(report);
+          }
+
+          zip.file('_summary.json', JSON.stringify({
+            exportedAt: new Date().toISOString(),
+            zipName: ZIP_NAME,
+            databases: reports,
+          }, null, 2));
+
+          log('Building zip…', 'info');
+
+          const blob = await zip.generateAsync({
+            type: 'blob',
+            compression: 'DEFLATE',
+            compressionOptions: { level: 6 },
+            onUpdate: function (meta) {
+              const pct = ((totalUnits - 1) + meta.percent / 100) / totalUnits * 100;
+              setProgress(pct, 'Compressing…');
+            },
+          });
+
+          doneUnits = totalUnits;
+          setProgress(100, 'Done');
+
+          const mb = (blob.size / 1048576).toFixed(2);
+          const elapsed = ((Date.now() - startedAt) / 1000).toFixed(2);
+          log('✓ ' + ZIP_NAME + ' built (' + mb + ' MB) in ' + elapsed + 's', 'ok');
+
+          const okCount = reports.filter(function (r) { return !r.skipped; }).length;
+          const skipCount = reports.filter(function (r) { return r.skipped; }).length;
+          log('  ' + okCount + ' database(s) exported, ' + skipCount + ' skipped', 'info');
+
+          downloadBlob(blob, ZIP_NAME);
+          log('✓ Download triggered', 'ok');
+
+          succeeded = true;
+          setFooter('ok', 'Exported · ' + mb + ' MB');
+          showAlert('success', ZIP_NAME + ' downloaded (' + mb + ' MB)');
+        } catch (e) {
+          log('✗ Unexpected error: ' + (e && e.message ? e.message : e), 'err');
+          setProgress(0, 'Failed');
+          setFooter('err', 'Export failed');
+          showAlert('error', 'Export failed: ' + (e && e.message ? e.message : e));
+          console.error(e);
+        } finally {
+          setBusy(false);
+          if (succeeded) els.btnLabel.textContent = 'Export again';
+        }
+      }
+
+      /* ============ Boot ============ */
+      buildChips();
+      els.btnIcon.innerHTML = ICON_DOWNLOAD;
+      els.btn.addEventListener('click', runExport);
+    })();
+  </script>
+</body>
+</html>
