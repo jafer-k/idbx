@@ -175,16 +175,16 @@ export function createOrgImporter({
   // ── Closure ───────────────────────────────────────────────────────
 
   const CLOSURE_SQL = `
-    WITH RECURSIVE hierarchy(ancestor_oid, descendant_oid, depth) AS (
-      SELECT oid, oid, 0 FROM org_units
-      UNION ALL
-      SELECT h.ancestor_oid, child.oid, h.depth + 1
-      FROM hierarchy h
-      JOIN org_units child ON child.parent_oid = h.descendant_oid
-    )
-    INSERT OR IGNORE INTO org_closure(ancestor_oid, descendant_oid, depth)
-    SELECT ancestor_oid, descendant_oid, depth FROM hierarchy
-  `;
+  INSERT OR IGNORE INTO org_closure(ancestor_oid, descendant_oid, depth)
+  WITH RECURSIVE hierarchy(ancestor_oid, descendant_oid, depth) AS (
+    SELECT oid, oid, 0 FROM org_units
+    UNION ALL
+    SELECT h.ancestor_oid, child.oid, h.depth + 1
+    FROM hierarchy h
+    JOIN org_units child ON child.parent_oid = h.descendant_oid
+  )
+  SELECT ancestor_oid, descendant_oid, depth FROM hierarchy
+`;
 
   async function buildClosure() {
     await exec(CLOSURE_SQL);
