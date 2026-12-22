@@ -1,15 +1,17 @@
 // org-importer.js
 // Browser ES module. Imports the cascade JSON into a Turso DB via /api/db.
+// Target schema: tblFederal, tblRegion, tblZone, tblWoreda, tblFacility,
+//                tblDataElement, tblValue.
 
 export function createOrgImporter({
   baseUrl = '/api/db',
   apiKey,
-  batchSize = 50,          // rows per INSERT (single statement)
+  batchSize = 100,   // rows per INSERT statement
 } = {}) {
   if (!apiKey) throw new Error('apiKey is required');
   if (batchSize < 1) throw new Error('batchSize must be >= 1');
 
-  // ── HTTP layer ────────────────────────────────────────────────────
+  // ── HTTP ─────────────────────────────────────────────────────────────
 
   async function post(body) {
     const res = await fetch(baseUrl, {
@@ -24,15 +26,13 @@ export function createOrgImporter({
     let parsed;
     try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { raw: text }; }
     if (!res.ok) {
-      throw new Error(
-        (parsed.error || `HTTP ${res.status}`) +
-        ` (sql: ${String(body.sql).slice(0, 120)}…)`
-      );
+      const errMsg = parsed.error || `HTTP ${res.status}`;
+      throw new Error(`${errMsg} (sql: ${String(body.sql).slice(0, 160)}…)`);
     }
     return parsed;
   }
 
-  const exec  = (sql, params = []) => post({ sql, params });
+  const exec = (sql, params = []) => post({ sql, params });
 
   async function query(sql, params = []) {
     const u = new URL(baseUrl, location.origin);
@@ -46,41 +46,94 @@ export function createOrgImporter({
     return parsed;
   }
 
-  async function health() {
-    const u = new URL(baseUrl, location.origin);
-    u.searchParams.set('health', '');
-    const res = await fetch(u, { headers: { 'X-API-Key': apiKey } });
-    return res.json();
-  }
-
-  // ── Schema (each statement is its own request) ────────────────────
+  // ── Schema ───────────────────────────────────────────────────────────
+  // One statement per request (the /api/db endpoint enforces this).
 
   const SCHEMA_STATEMENTS = [
-    `CREATE TABLE IF NOT EXISTS org_units (
-       oid         TEXT PRIMARY KEY,
-       source_id   INTEGER NOT NULL,
-       name        TEXT NOT NULL,
-       level       INTEGER NOT NULL CHECK (level BETWEEN 1 AND 6),
-       org_type    TEXT NOT NULL CHECK (org_type IN
-                     ('federal','region','zone','woreda','phcu','facility')),
-       parent_oid  TEXT REFERENCES org_units(oid) ON DELETE CASCADE,
-       raw_json    TEXT,
-       created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    // tblFederal
+    `CREATE TABLE IF NOT EXISTS tblFederal (
+       federal_id INTEGER PRIMARY KEY,
+       oid        TEXT NOT NULL UNIQUE,
+       name       TEXT NOT NULL,
+       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
      )`,
-    `CREATE INDEX IF NOT EXISTS idx_org_units_parent
-       ON org_units(parent_oid)`,
-    `CREATE INDEX IF NOT EXISTS idx_org_units_type_level
-       ON org_units(org_type, level)`,
-    `CREATE INDEX IF NOT EXISTS idx_org_units_name
-       ON org_units(name)`,
-    `CREATE TABLE IF NOT EXISTS org_closure (
-       ancestor_oid   TEXT NOT NULL REFERENCES org_units(oid) ON DELETE CASCADE,
-       descendant_oid TEXT NOT NULL REFERENCES org_units(oid) ON DELETE CASCADE,
-       depth          INTEGER NOT NULL CHECK (depth >= 0),
-       PRIMARY KEY (ancestor_oid, descendant_oid)
+
+    // tblRegion
+    `CREATE TABLE IF NOT EXISTS tblRegion (
+       region_id  INTEGER PRIMARY KEY,
+       oid        TEXT NOT NULL UNIQUE,
+       name       TEXT NOT NULL,
+       federal_id INTEGER NOT NULL REFERENCES tblFederal(federal_id) ON DELETE RESTRICT,
+       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
      )`,
-    `CREATE INDEX IF NOT EXISTS idx_org_closure_descendant
-       ON org_closure(descendant_oid)`,
+    `CREATE INDEX IF NOT EXISTS idx_region_federal ON tblRegion(federal_id)`,
+
+    // tblZone
+    `CREATE TABLE IF NOT EXISTS tblZone (
+       zone_id   INTEGER PRIMARY KEY,
+       oid       TEXT NOT NULL UNIQUE,
+       name      TEXT NOT NULL,
+       region_id INTEGER NOT NULL REFERENCES tblRegion(region_id) ON DELETE RESTRICT,
+       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+     )`,
+    `CREATE INDEX IF NOT EXISTS idx_zone_region ON tblZone(region_id)`,
+
+    // tblWoreda
+    `CREATE TABLE IF NOT EXISTS tblWoreda (
+       woreda_id INTEGER PRIMARY KEY,
+       oid       TEXT NOT NULL UNIQUE,
+       name      TEXT NOT NULL,
+       zone_id   INTEGER NOT NULL REFERENCES tblZone(zone_id) ON DELETE RESTRICT,
+       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+     )`,
+    `CREATE INDEX IF NOT EXISTS idx_woreda_zone ON tblWoreda(zone_id)`,
+
+    // tblFacility
+    `CREATE TABLE IF NOT EXISTS tblFacility (
+       facility_id        INTEGER PRIMARY KEY,
+       oid                TEXT NOT NULL UNIQUE,
+       name               TEXT NOT NULL,
+       woreda_id          INTEGER NOT NULL REFERENCES tblWoreda(woreda_id) ON DELETE RESTRICT,
+       facility_type      TEXT NOT NULL CHECK (facility_type IN
+                            ('PHCU','HEALTH_CENTER','HEALTH_POST','HOSPITAL','CLINIC','OTHER')),
+       parent_facility_id INTEGER REFERENCES tblFacility(facility_id) ON DELETE RESTRICT,
+       created_at         TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+     )`,
+    `CREATE INDEX IF NOT EXISTS idx_facility_woreda ON tblFacility(woreda_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_facility_parent ON tblFacility(parent_facility_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_facility_type   ON tblFacility(facility_type)`,
+
+    // tblDataElement
+    `CREATE TABLE IF NOT EXISTS tblDataElement (
+       data_element_id INTEGER PRIMARY KEY,
+       oid             TEXT NOT NULL UNIQUE,
+       code            TEXT UNIQUE,
+       name            TEXT NOT NULL,
+       value_type      TEXT NOT NULL DEFAULT 'NUMBER' CHECK (value_type IN
+                         ('INTEGER','INTEGER_POSITIVE','INTEGER_ZERO_OR_POSITIVE',
+                          'NUMBER','PERCENTAGE','TEXT','BOOLEAN','DATE')),
+       aggregation     TEXT NOT NULL DEFAULT 'SUM' CHECK (aggregation IN
+                         ('SUM','AVERAGE','COUNT','MAX','MIN','NONE')),
+       is_active       INTEGER NOT NULL DEFAULT 1
+     )`,
+
+    // tblValue — the fact table
+    `CREATE TABLE IF NOT EXISTS tblValue (
+       facility_id     INTEGER NOT NULL REFERENCES tblFacility(facility_id) ON DELETE CASCADE,
+       data_element_id INTEGER NOT NULL REFERENCES tblDataElement(data_element_id) ON DELETE CASCADE,
+       period_id       TEXT    NOT NULL,
+       category_combo  TEXT    NOT NULL DEFAULT '',
+       value           TEXT,
+       comment         TEXT,
+       is_deleted      INTEGER NOT NULL DEFAULT 0,
+       updated_by      TEXT,
+       updated_at      TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+       PRIMARY KEY (facility_id, data_element_id, period_id, category_combo)
+     ) WITHOUT ROWID`,
+    `CREATE INDEX IF NOT EXISTS idx_value_period_element
+       ON tblValue(period_id, data_element_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_value_element_period
+       ON tblValue(data_element_id, period_id)`,
   ];
 
   async function initSchema() {
@@ -88,80 +141,192 @@ export function createOrgImporter({
     return { statements: SCHEMA_STATEMENTS.length };
   }
 
-  async function truncate() {
-    await exec('DELETE FROM org_closure');
-    await exec('DELETE FROM org_units');   // cascades if needed
-    return { truncated: true };
+  // ── Walk ─────────────────────────────────────────────────────────────
+  // Yields one entry per JSON node, typed by which table it belongs to.
+  // Context carries the ancestors needed for FK resolution.
+
+  function inferFacilityType(name) {
+    const lower = name.toLowerCase();
+    if (lower.includes('hospital')) return 'HOSPITAL';
+    if (lower.includes('health center') || lower.includes('health centre')) return 'HEALTH_CENTER';
+    if (lower.includes('health post')) return 'HEALTH_POST';
+    if (lower.includes('phcu')) return 'PHCU';
+    if (lower.includes('clinic')) return 'CLINIC';
+    return 'OTHER';
   }
 
-  // ── Import ────────────────────────────────────────────────────────
-
-  function* walk(node, parentOid = null) {
+  function* walk(node, ctx = {}) {
     if (!node || typeof node !== 'object') throw new Error('invalid node');
     if (!node.oid)          throw new Error('node missing oid');
-    if (node.id == null)    throw new Error(`node missing id: oid=${node.oid}`);
     if (!node.name)         throw new Error(`node missing name: oid=${node.oid}`);
-    if (!node.org)          throw new Error(`node missing org: oid=${node.oid}`);
     if (node.level == null) throw new Error(`node missing level: oid=${node.oid}`);
+    if (!node.org)          throw new Error(`node missing org: oid=${node.oid}`);
 
-    // Store raw_json WITHOUT children to keep row size small.
-    const { children, ...self } = node;
-    yield {
-      oid:        node.oid,
-      source_id:  node.id,
-      name:       node.name,
-      level:      node.level,
-      org_type:   node.org,
-      parent_oid: parentOid,
-      raw_json:   JSON.stringify(self),
-    };
+    const { level, org, oid, name } = node;
 
-    if (Array.isArray(children)) {
-      for (const child of children) yield* walk(child, node.oid);
+    if (level === 1) {
+      yield { table: 'federal', oid, name };
+      ctx = { ...ctx, federal_oid: oid };
+
+    } else if (level === 2) {
+      if (!ctx.federal_oid) throw new Error(`region without federal context: ${oid}`);
+      yield { table: 'region', oid, name, federal_oid: ctx.federal_oid };
+      ctx = { ...ctx, region_oid: oid };
+
+    } else if (level === 3) {
+      if (!ctx.region_oid) throw new Error(`zone without region context: ${oid}`);
+      yield { table: 'zone', oid, name, region_oid: ctx.region_oid };
+      ctx = { ...ctx, zone_oid: oid };
+
+    } else if (level === 4) {
+      if (!ctx.zone_oid) throw new Error(`woreda without zone context: ${oid}`);
+      yield { table: 'woreda', oid, name, zone_oid: ctx.zone_oid };
+      ctx = { ...ctx, woreda_oid: oid };
+
+    } else if (level === 5 && org === 'phcu') {
+      if (!ctx.woreda_oid) throw new Error(`phcu without woreda context: ${oid}`);
+      yield {
+        table: 'facility_l5',
+        oid, name,
+        woreda_oid: ctx.woreda_oid,
+        facility_type: 'PHCU',
+      };
+      ctx = { ...ctx, phcu_oid: oid };
+
+    } else if (level === 5 && org === 'facility') {
+      if (!ctx.woreda_oid) throw new Error(`facility without woreda context: ${oid}`);
+      yield {
+        table: 'facility_l5',
+        oid, name,
+        woreda_oid: ctx.woreda_oid,
+        facility_type: inferFacilityType(name),
+      };
+
+    } else if (level === 6 && org === 'facility') {
+      if (!ctx.woreda_oid) throw new Error(`facility L6 without woreda context: ${oid}`);
+      if (!ctx.phcu_oid)   throw new Error(`facility L6 without phcu context: ${oid}`);
+      yield {
+        table: 'facility_l6',
+        oid, name,
+        woreda_oid: ctx.woreda_oid,
+        facility_type: inferFacilityType(name),
+        parent_facility_oid: ctx.phcu_oid,
+      };
+
+    } else {
+      throw new Error(`Unknown (level, org) combination: level=${level} org=${org} oid=${oid}`);
+    }
+
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) yield* walk(child, ctx);
     }
   }
 
-  async function insertBatch(batch) {
-    const ph = batch.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ');
-    const sql = `
-      INSERT INTO org_units
-        (oid, source_id, name, level, org_type, parent_oid, raw_json)
-      VALUES ${ph}
-      ON CONFLICT(oid) DO UPDATE SET
-        source_id  = excluded.source_id,
-        name       = excluded.name,
-        level      = excluded.level,
-        org_type   = excluded.org_type,
-        parent_oid = excluded.parent_oid,
-        raw_json   = excluded.raw_json
-    `;
-    const params = batch.flatMap(n => [
-      n.oid, n.source_id, n.name, n.level, n.org_type, n.parent_oid, n.raw_json,
-    ]);
+  // ── Insert chunk ─────────────────────────────────────────────────────
+  // Builds one INSERT statement per batch with subquery-resolved FKs.
+
+  async function insertChunk(table, rows) {
+    if (rows.length === 0) return;
+
+    let sql, params;
+
+    if (table === 'federal') {
+      const ph = rows.map(() => '(?, ?)').join(', ');
+      sql = `INSERT INTO tblFederal (oid, name) VALUES ${ph}
+             ON CONFLICT (oid) DO UPDATE SET name = excluded.name`;
+      params = rows.flatMap(r => [r.oid, r.name]);
+
+    } else if (table === 'region') {
+      const ph = rows.map(() => '(?, ?, (SELECT federal_id FROM tblFederal WHERE oid = ?))').join(', ');
+      sql = `INSERT INTO tblRegion (oid, name, federal_id) VALUES ${ph}
+             ON CONFLICT (oid) DO UPDATE SET
+               name       = excluded.name,
+               federal_id = excluded.federal_id`;
+      params = rows.flatMap(r => [r.oid, r.name, r.federal_oid]);
+
+    } else if (table === 'zone') {
+      const ph = rows.map(() => '(?, ?, (SELECT region_id FROM tblRegion WHERE oid = ?))').join(', ');
+      sql = `INSERT INTO tblZone (oid, name, region_id) VALUES ${ph}
+             ON CONFLICT (oid) DO UPDATE SET
+               name      = excluded.name,
+               region_id = excluded.region_id`;
+      params = rows.flatMap(r => [r.oid, r.name, r.region_oid]);
+
+    } else if (table === 'woreda') {
+      const ph = rows.map(() => '(?, ?, (SELECT zone_id FROM tblZone WHERE oid = ?))').join(', ');
+      sql = `INSERT INTO tblWoreda (oid, name, zone_id) VALUES ${ph}
+             ON CONFLICT (oid) DO UPDATE SET
+               name    = excluded.name,
+               zone_id = excluded.zone_id`;
+      params = rows.flatMap(r => [r.oid, r.name, r.zone_oid]);
+
+    } else if (table === 'facility_l5') {
+      const ph = rows.map(
+        () => '(?, ?, (SELECT woreda_id FROM tblWoreda WHERE oid = ?), ?, NULL)'
+      ).join(', ');
+      sql = `INSERT INTO tblFacility
+               (oid, name, woreda_id, facility_type, parent_facility_id)
+             VALUES ${ph}
+             ON CONFLICT (oid) DO UPDATE SET
+               name               = excluded.name,
+               woreda_id          = excluded.woreda_id,
+               facility_type      = excluded.facility_type,
+               parent_facility_id = excluded.parent_facility_id`;
+      params = rows.flatMap(r => [r.oid, r.name, r.woreda_oid, r.facility_type]);
+
+    } else if (table === 'facility_l6') {
+      const ph = rows.map(
+        () => '(?, ?, (SELECT woreda_id FROM tblWoreda WHERE oid = ?), ?, ' +
+              '(SELECT facility_id FROM tblFacility WHERE oid = ?))'
+      ).join(', ');
+      sql = `INSERT INTO tblFacility
+               (oid, name, woreda_id, facility_type, parent_facility_id)
+             VALUES ${ph}
+             ON CONFLICT (oid) DO UPDATE SET
+               name               = excluded.name,
+               woreda_id          = excluded.woreda_id,
+               facility_type      = excluded.facility_type,
+               parent_facility_id = excluded.parent_facility_id`;
+      params = rows.flatMap(r =>
+        [r.oid, r.name, r.woreda_oid, r.facility_type, r.parent_facility_oid]
+      );
+
+    } else {
+      throw new Error(`Unknown table: ${table}`);
+    }
+
     return exec(sql, params);
   }
 
-  async function importJson(root, { onProgress } = {}) {
-    const nodes = [...walk(root)];       // pre-order → FK-safe
-    if (!nodes.length) throw new Error('no nodes found');
+  // ── Import ───────────────────────────────────────────────────────────
 
-    let inserted = 0;
-    let batch = [];
-    for (const n of nodes) {
-      batch.push(n);
-      if (batch.length >= batchSize) {
-        await insertBatch(batch);
-        inserted += batch.length;
-        onProgress?.(inserted, nodes.length);
-        batch = [];
+  async function importJson(root, { onProgress } = {}) {
+    // 1. Walk and bucket
+    const buckets = {
+      federal: [], region: [], zone: [], woreda: [],
+      facility_l5: [], facility_l6: [],
+    };
+    for (const entry of walk(root)) {
+      buckets[entry.table].push(entry);
+    }
+
+    const total = Object.values(buckets).reduce((s, b) => s + b.length, 0);
+    if (total === 0) throw new Error('no nodes found in JSON');
+    let done = 0;
+
+    // 2. Insert in FK-safe order (parents before children)
+    const order = ['federal', 'region', 'zone', 'woreda', 'facility_l5', 'facility_l6'];
+    for (const table of order) {
+      const rows = buckets[table];
+      for (let i = 0; i < rows.length; i += batchSize) {
+        const chunk = rows.slice(i, i + batchSize);
+        await insertChunk(table, chunk);
+        done += chunk.length;
+        onProgress?.(done, total);
       }
     }
-    if (batch.length) {
-      await insertBatch(batch);
-      inserted += batch.length;
-      onProgress?.(inserted, nodes.length);
-    }
-    return { inserted, total: nodes.length };
+
+    return { inserted: total, total };
   }
 
   async function importFile(file, opts) {
@@ -172,57 +337,84 @@ export function createOrgImporter({
     return importJson(parsed, opts);
   }
 
-  // ── Closure ───────────────────────────────────────────────────────
-
-  const CLOSURE_SQL = `
-  INSERT OR IGNORE INTO org_closure(ancestor_oid, descendant_oid, depth)
-  WITH RECURSIVE hierarchy(ancestor_oid, descendant_oid, depth) AS (
-    SELECT oid, oid, 0 FROM org_units
-    UNION ALL
-    SELECT h.ancestor_oid, child.oid, h.depth + 1
-    FROM hierarchy h
-    JOIN org_units child ON child.parent_oid = h.descendant_oid
-  )
-  SELECT ancestor_oid, descendant_oid, depth FROM hierarchy
-`;
-
-  async function buildClosure() {
-    await exec(CLOSURE_SQL);
-    const { rows } = await query('SELECT COUNT(*) AS n FROM org_closure');
-    return { closureRows: Number(rows[0].n) };
-  }
-
-  // ── Convenience ───────────────────────────────────────────────────
-
-  async function importAll(input, opts = {}) {
+  async function importAll(input, { reset = false, ...opts } = {}) {
     await initSchema();
-    let result;
-    if (typeof input === 'string') {
-      result = await importJson(JSON.parse(input), opts);
-    } else if (input instanceof Blob) {       // File extends Blob
-      result = await importFile(input, opts);
-    } else {
-      result = await importJson(input, opts);
-    }
-    const closure = await buildClosure();
-    return { ...result, ...closure };
+    if (reset) await truncate();
+
+    if (input instanceof Blob)  return importFile(input, opts);   // File extends Blob
+    if (typeof input === 'string') return importJson(JSON.parse(input), opts);
+    return importJson(input, opts);
   }
+
+  // ── Truncate ─────────────────────────────────────────────────────────
+  // Delete in FK-safe order: tblValue first (CASCADE would handle it, but
+  // explicit is cheaper), then facility children before parents, then up
+  // the chain.
+
+  async function truncate() {
+    const order = [
+      'DELETE FROM tblValue',
+      'DELETE FROM tblFacility WHERE parent_facility_id IS NOT NULL',
+      'DELETE FROM tblFacility WHERE parent_facility_id IS NULL',
+      'DELETE FROM tblWoreda',
+      'DELETE FROM tblZone',
+      'DELETE FROM tblRegion',
+      'DELETE FROM tblFederal',
+    ];
+    for (const sql of order) await exec(sql);
+    return { truncated: true };
+  }
+
+  // ── Counts ───────────────────────────────────────────────────────────
 
   async function count() {
-    const [u] = (await query('SELECT COUNT(*) AS n FROM org_units')).rows;
-    const [c] = (await query('SELECT COUNT(*) AS n FROM org_closure')).rows;
-    return { orgUnits: Number(u.n), closureRows: Number(c.n) };
+    const sql = `
+      SELECT 'federal'  AS tbl, COUNT(*) AS n FROM tblFederal
+      UNION ALL SELECT 'region',   COUNT(*) FROM tblRegion
+      UNION ALL SELECT 'zone',     COUNT(*) FROM tblZone
+      UNION ALL SELECT 'woreda',   COUNT(*) FROM tblWoreda
+      UNION ALL SELECT 'facility', COUNT(*) FROM tblFacility
+      UNION ALL SELECT 'value',    COUNT(*) FROM tblValue
+    `;
+    const { rows } = await query(sql);
+    return Object.fromEntries(rows.map(r => [r.tbl, Number(r.n)]));
   }
+
+  // ── Health ───────────────────────────────────────────────────────────
+
+  async function health() {
+    const start = performance.now();
+    try {
+      const { rows } = await query(
+        'SELECT COUNT(*) AS n FROM sqlite_master WHERE type = ? AND name = ?',
+        ['table', 'tblFacility']
+      );
+      const schemaReady = Number(rows[0].n) > 0;
+      return {
+        ok: true,
+        schemaReady,
+        latencyMs: Math.round(performance.now() - start),
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        error: e.message,
+        latencyMs: Math.round(performance.now() - start),
+      };
+    }
+  }
+
+  // ── Public API ───────────────────────────────────────────────────────
 
   return {
     health, exec, query,
     initSchema, truncate,
     importJson, importFile, importAll,
-    buildClosure, count,
+    count,
   };
 }
 
-/** Wire a <input type="file"> to an importer. */
+/** Bind a <input type="file"> to the importer. */
 export function bindFileInput(inputEl, importer, callbacks = {}) {
   const handler = async () => {
     const file = inputEl.files?.[0];
@@ -231,12 +423,13 @@ export function bindFileInput(inputEl, importer, callbacks = {}) {
       callbacks.onStart?.(file);
       const result = await importer.importAll(file, {
         onProgress: callbacks.onProgress,
+        reset: callbacks.reset ?? false,
       });
       callbacks.onSuccess?.({ ...result, file });
     } catch (err) {
       callbacks.onError?.(err, file);
     } finally {
-      inputEl.value = '';          // allow re-uploading same file
+      inputEl.value = '';
     }
   };
   inputEl.addEventListener('change', handler);
