@@ -8,7 +8,7 @@ const db = createClient({
 
 // ── Whitelists (the ONLY thing user input is ever matched against) ─────
 const TABLE      = 'facility_reports';
-const DIMENSIONS = ['period', 'zone', 'woreda', 'type', 'ownership', 'facility'];
+const DIMENSIONS = ['period', 'zone', 'woreda', 'type', 'ownership', 'facility', 'oid'];
 const MEASURES   = ['tested', 'positive'];
 const MEASURE_ALIAS = { tested: 'total_tested', positive: 'total_positive' };
 
